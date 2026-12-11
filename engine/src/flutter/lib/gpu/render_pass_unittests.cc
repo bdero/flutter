@@ -5,6 +5,7 @@
 #include "flutter/lib/gpu/render_pass.h"
 
 #include <limits>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -316,6 +317,71 @@ TEST(FlutterGpuRenderPassTest, RecordingRetainsReflectionAcrossReload) {
     command_buffer->Submit();
   }
   EXPECT_TRUE(recorded.expired());
+}
+
+std::shared_ptr<impeller::Texture> MakeAttachmentTexture(
+    impeller::PixelFormat format,
+    impeller::SampleCount sample_count = impeller::SampleCount::kCount1) {
+  impeller::TextureDescriptor desc;
+  desc.size = impeller::ISize{1, 1};
+  desc.format = format;
+  desc.sample_count = sample_count;
+  desc.type = sample_count == impeller::SampleCount::kCount1
+                  ? impeller::TextureType::kTexture2D
+                  : impeller::TextureType::kTexture2DMultisample;
+  desc.storage_mode = impeller::StorageMode::kDevicePrivate;
+  auto texture =
+      std::make_shared<::testing::NiceMock<impeller::testing::MockTexture>>(
+          desc);
+  ON_CALL(*texture, IsValid).WillByDefault(::testing::Return(true));
+  ON_CALL(*texture, GetSize).WillByDefault(::testing::Return(desc.size));
+  return texture;
+}
+
+// A pass with a color attachment per format, and a depth-stencil attachment
+// unless its format is unknown, begun on [command_buffer].
+fml::RefPtr<RenderPass> MakeBegunRenderPass(
+    CommandBuffer& command_buffer,
+    const std::vector<impeller::PixelFormat>& color_formats,
+    impeller::PixelFormat depth_stencil_format,
+    impeller::SampleCount sample_count = impeller::SampleCount::kCount1) {
+  auto render_pass = fml::MakeRefCounted<RenderPass>();
+  for (size_t i = 0; i < color_formats.size(); i++) {
+    impeller::ColorAttachment color;
+    color.texture = MakeAttachmentTexture(color_formats[i], sample_count);
+    color.load_action = impeller::LoadAction::kClear;
+    color.store_action = impeller::StoreAction::kStore;
+    render_pass->GetRenderTarget().SetColorAttachment(color, i);
+  }
+  if (depth_stencil_format != impeller::PixelFormat::kUnknown) {
+    impeller::DepthAttachment depth;
+    depth.texture = MakeAttachmentTexture(depth_stencil_format, sample_count);
+    render_pass->GetRenderTarget().SetDepthAttachment(depth);
+    impeller::StencilAttachment stencil;
+    stencil.texture = depth.texture;
+    render_pass->GetRenderTarget().SetStencilAttachment(stencil);
+  }
+  EXPECT_TRUE(render_pass->Begin(command_buffer));
+  return render_pass;
+}
+
+// Each color attachment has its own format in the pipeline, and a pipeline
+// built with the first attachment's format for all of them does not match a
+// target that mixes formats.
+TEST(FlutterGpuRenderPassTest, PipelineStateTakesEachAttachmentsFormat) {
+  auto context = std::make_shared<
+      ::testing::NiceMock<impeller::testing::MockImpellerContext>>();
+  auto command_buffer = fml::MakeRefCounted<CommandBuffer>(context);
+  auto render_pass =
+      MakeBegunRenderPass(*command_buffer,
+                          {impeller::PixelFormat::kR8G8B8A8UNormInt,
+                           impeller::PixelFormat::kR16G16B16A16Float},
+                          impeller::PixelFormat::kUnknown);
+
+  const PipelineState& state = render_pass->GetPipelineState();
+  EXPECT_EQ(state.color_attachment_count, 2u);
+  EXPECT_EQ(state.colors[0].format, impeller::PixelFormat::kR8G8B8A8UNormInt);
+  EXPECT_EQ(state.colors[1].format, impeller::PixelFormat::kR16G16B16A16Float);
 }
 
 }  // namespace

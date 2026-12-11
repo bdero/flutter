@@ -47,13 +47,14 @@ void RenderPass::ClearPipelineStateDirtyForTesting() {
 void RenderPass::CaptureRenderTargetState() {
   pipeline_state_.sample_count = render_target_.GetSampleCount();
 
-  const impeller::PixelFormat color_format =
-      render_target_.GetRenderTargetPixelFormat();
   uint8_t color_attachment_count = 0;
   render_target_.IterateAllColorAttachments(
       [&](size_t index, const impeller::ColorAttachment& attachment) -> bool {
         if (index < PipelineState::kMaxColorAttachments) {
-          pipeline_state_.colors[index].format = color_format;
+          pipeline_state_.colors[index].format =
+              attachment.texture
+                  ? attachment.texture->GetTextureDescriptor().format
+                  : impeller::PixelFormat::kUnknown;
           color_attachment_count =
               std::max(color_attachment_count, static_cast<uint8_t>(index + 1));
         }
